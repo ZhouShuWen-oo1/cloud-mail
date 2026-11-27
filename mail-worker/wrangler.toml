@@ -6,18 +6,20 @@ keep_vars = true
 [observability]
 enabled = true
 
-#[[d1_databases]]
-#binding = "db"			# D1 binding name; do not change
-#database_name = ""		# D1 database name
-#database_id = ""		# D1 database id
+# 绑定必须显式写在配置文件里：Workers Builds 用 wrangler deploy 部署时，
+# 会按本文件同步绑定，未声明的绑定会被移除（会导致 "KV数据库未绑定" 报错）。
+[[d1_databases]]
+binding = "db"			# D1 binding name; do not change
+database_name = "email"		# D1 database name
+database_id = "b1b1a63a-6ef5-4e6d-8e8c-b6d9e8feb810"		# D1 database id
 
-#[[kv_namespaces]]
-#binding = "kv"			# KV binding name; do not change
-#id = ""					# KV namespace id
+[[kv_namespaces]]
+binding = "kv"			# KV binding name; do not change
+id = "0fa01d4b299e481b9de060ece9e7785c"					# KV namespace id
 
-#[[r2_buckets]]
-#binding = "r2"			# R2 binding name; do not change
-#bucket_name = ""		# R2 bucket name
+[[r2_buckets]]
+binding = "r2"			# R2 binding name; do not change
+bucket_name = "email"		# R2 bucket name
 
 #[[send_email]]
 #name = "email"			# Cloudflare Email Sending; used first if configured
