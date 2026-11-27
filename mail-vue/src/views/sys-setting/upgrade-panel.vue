@@ -107,7 +107,8 @@
             <el-input v-model="form.branch" placeholder="main"/>
           </el-form-item>
           <el-form-item :label="txt.workflowLabel">
-            <el-input v-model="form.workflow" placeholder="deploy-cloudflare.yml"/>
+            <el-input v-model="form.workflow" :placeholder="txt.workflowPlaceholder"/>
+            <div class="form-tip">{{ txt.workflowTip }}</div>
           </el-form-item>
         </div>
       </el-form>
@@ -160,7 +161,9 @@ const dict = {
     ownerLabel: '仓库所有者',
     repoLabel: '仓库名',
     branchLabel: '分支',
-    workflowLabel: '部署工作流',
+    workflowLabel: '部署工作流（可留空）',
+    workflowPlaceholder: '留空 = Cloudflare 自动构建',
+    workflowTip: '用 Cloudflare Workers 自动构建（推送即部署）就留空；只有当你用 GitHub Actions 部署时才填 deploy-cloudflare.yml。',
     save: '保存',
     cancel: '取消',
     step1: '同步上游代码',
@@ -202,7 +205,9 @@ const dict = {
     ownerLabel: 'Owner',
     repoLabel: 'Repository',
     branchLabel: 'Branch',
-    workflowLabel: 'Workflow file',
+    workflowLabel: 'Workflow file (optional)',
+    workflowPlaceholder: 'empty = Cloudflare auto build',
+    workflowTip: 'Leave empty when Cloudflare Workers Builds deploys on push. Only fill deploy-cloudflare.yml if you deploy with GitHub Actions.',
     save: 'Save',
     cancel: 'Cancel',
     step1: 'Sync upstream',
@@ -232,7 +237,7 @@ const info = reactive({
   hasUpdate: false,
   release: null,
   error: null,
-  config: {owner: '', repo: '', branch: 'main', workflow: 'deploy-cloudflare.yml', tokenSet: false, configured: false}
+  config: {owner: '', repo: '', branch: 'main', workflow: '', mode: 'builds', tokenSet: false, configured: false}
 });
 
 const loading = ref(false);
@@ -247,7 +252,7 @@ const form = reactive({
   owner: '',
   repo: '',
   branch: 'main',
-  workflow: 'deploy-cloudflare.yml',
+  workflow: '',
   token: ''
 });
 
@@ -344,7 +349,7 @@ function openConfig() {
   form.owner = info.config.owner || '';
   form.repo = info.config.repo || '';
   form.branch = info.config.branch || 'main';
-  form.workflow = info.config.workflow || 'deploy-cloudflare.yml';
+  form.workflow = info.config.workflow || '';
   form.token = '';
   configShow.value = true;
 }
@@ -364,7 +369,7 @@ async function saveConfig() {
       owner: form.owner.trim(),
       repo: form.repo.trim(),
       branch: form.branch.trim() || 'main',
-      workflow: form.workflow.trim() || 'deploy-cloudflare.yml',
+      workflow: form.workflow.trim(),
       token: form.token.trim()
     });
     info.config = data;

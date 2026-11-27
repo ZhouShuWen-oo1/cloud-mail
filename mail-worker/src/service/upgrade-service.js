@@ -16,6 +16,13 @@ export const APP_VERSION = 'v3.6.0';
 // 项目自带的部署工作流
 export const DEFAULT_WORKFLOW = 'deploy-cloudflare.yml';
 export const DEFAULT_BRANCH = 'main';
+// 不填工作流时的模式：合并推送后由 Cloudflare Workers Builds 自动构建
+export const BUILD_MODE_BUILDS = 'builds';
+
+function isBuildsMode(cfg) {
+	const wf = String((cfg && cfg.workflow) || '').trim().toLowerCase();
+	return !wf || wf === BUILD_MODE_BUILDS || wf === 'workers-builds' || wf === 'none';
+}
 
 const KV_CONFIG = 'upgrade:config';
 const KV_JOB = 'upgrade:job';
@@ -172,7 +179,8 @@ const upgradeService = {
 			owner: cfg.owner || '',
 			repo: cfg.repo || '',
 			branch: cfg.branch || DEFAULT_BRANCH,
-			workflow: cfg.workflow || DEFAULT_WORKFLOW,
+			workflow: cfg.workflow || '',
+			mode: isBuildsMode(cfg) ? BUILD_MODE_BUILDS : 'actions',
 			tokenSet: !!cfg.token,
 			configured: !!(cfg.owner && cfg.repo && cfg.token)
 		};
@@ -185,7 +193,8 @@ const upgradeService = {
 		const owner = String(body.owner || '').trim().replace(/^\/+|\/+$/g, '');
 		const repo = String(body.repo || '').trim().replace(/^\/+|\/+$/g, '');
 		const branch = String(body.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
-		const workflow = String(body.workflow || DEFAULT_WORKFLOW).trim() || DEFAULT_WORKFLOW;
+		// 留空表示由 Cloudflare Workers Builds 自动构建（推送即部署）
+		const workflow = String(body.workflow || '').trim();
 
 		if (!owner || !repo) {
 			throw new BizError('仓库所有者与仓库名不能为空', 400);
@@ -329,7 +338,29 @@ const upgradeService = {
 		job.step = 'dispatch';
 		job.headSha = headSha;
 		job.upToDate = !!upToDate;
+		job.mode = isBuildsMode(cfg) ? BUILD_MODE_BUILDS : 'actions';
 		await this.setJob(c, job);
+
+		// 推送即部署模式：Cloudflare Workers Builds 会自己构建这次合并提交
+		if (job.mode === BUILD_MODE_BUILDS) {
+			if (upToDate) {
+				job.status = 'success';
+				job.step = 'done';
+				job.finishedAt = new Date().toISOString();
+				job.messages.push('上游代码已是最新，无需升级');
+				if (tag) {
+					await c.env.kv.put(KV_APPLIED, tag);
+				}
+				await this.setJob(c, job);
+				return job;
+			}
+
+			job.status = 'building';
+			job.step = 'build';
+			job.dispatchedAt = new Date().toISOString();
+			await this.setJob(c, job);
+			return this.refreshBuilds(c, job, cfg, token);
+		}
 
 		const dispatchResp = await github(
 			`/repos/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`,
@@ -374,6 +405,75 @@ const upgradeService = {
 		return job;
 	},
 
+	/**
+	 * 读取 Cloudflare Workers Builds 回写到 GitHub 的 check run，
+	 * 判断本次推送的构建结果。
+	 */
+	async refreshBuilds(c, job, cfg, token) {
+		if (!job.headSha) {
+			return job;
+		}
+
+		const resp = await github(
+			`/repos/${cfg.owner}/${cfg.repo}/commits/${job.headSha}/check-runs?per_page=50`,
+			{ token }
+		);
+		if (!resp.ok || !resp.data || !Array.isArray(resp.data.check_runs)) {
+			return job;
+		}
+
+		const run = resp.data.check_runs.find((r) =>
+			(r.app && r.app.slug === 'cloudflare-workers-and-pages') ||
+			/^workers builds/i.test(r.name || '')
+		);
+
+		if (!run) {
+			// 构建任务还没登记，超过 10 分钟仍没有就给出明确提示，避免一直转圈
+			const waited = job.dispatchedAt ? Date.now() - new Date(job.dispatchedAt).getTime() : 0;
+			if (waited > 10 * 60 * 1000) {
+				job.status = 'failed';
+				job.step = 'build';
+				job.error = 'Cloudflare 未收到本次推送的构建任务，请确认 Workers 已连接该仓库（Workers & Pages → 项目 → 设置 → 构建）';
+				job.finishedAt = new Date().toISOString();
+				await this.setJob(c, job);
+			}
+			return job;
+		}
+
+		job.runId = run.id;
+		job.runUrl = run.details_url || run.html_url || '';
+		job.runStatus = run.status;
+		job.runConclusion = run.conclusion;
+
+		if (run.status !== 'completed') {
+			job.status = 'building';
+			job.step = 'build';
+			return job;
+		}
+
+		if (run.conclusion === 'success') {
+			job.status = 'success';
+			job.step = 'done';
+			job.finishedAt = run.completed_at || new Date().toISOString();
+			if (job.tag) {
+				await c.env.kv.put(KV_APPLIED, job.tag);
+			}
+		} else if (run.conclusion === 'skipped' || run.conclusion === 'neutral') {
+			job.status = 'failed';
+			job.step = 'build';
+			job.error = 'Cloudflare 跳过了本次构建，请到部署页查看原因';
+			job.finishedAt = run.completed_at || new Date().toISOString();
+		} else {
+			job.status = 'failed';
+			job.step = 'build';
+			job.error = 'Cloudflare 构建失败（' + (run.conclusion || 'unknown') + '），点「查看构建日志」看原因';
+			job.finishedAt = run.completed_at || new Date().toISOString();
+		}
+
+		await this.setJob(c, job);
+		return job;
+	},
+
 	async findRun(c, cfg, token) {
 		const resp = await github(
 			`/repos/${cfg.owner}/${cfg.repo}/actions/runs?branch=${encodeURIComponent(cfg.branch)}&per_page=5`,
@@ -411,6 +511,11 @@ const upgradeService = {
 
 		if (!cfg || !token) {
 			return job;
+		}
+
+		// 推送即部署模式：查 Cloudflare 回写的 check run
+		if (job.mode === BUILD_MODE_BUILDS) {
+			return this.refreshBuilds(c, job, cfg, token);
 		}
 
 		const run = await this.findRun(c, cfg, token);
