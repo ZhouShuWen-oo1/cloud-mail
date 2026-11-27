@@ -17,9 +17,10 @@ database_id = "6e9401e9-ddf9-49ee-8dde-8b0c593a9f71"		# D1 database id
 binding = "kv"			# KV binding name; do not change
 id = "2026d3339bd34bccb70bbc1e796e1344"					# KV namespace id
 
-[[r2_buckets]]
-binding = "r2"			# R2 binding name; do not change
-bucket_name = "email"		# R2 bucket name
+# R2 未在本账号开通（部署会报 error 10042），因此不声明；需附件功能时先开通 R2 再放开。
+#[[r2_buckets]]
+#binding = "r2"
+#bucket_name = "email"
 
 #[[send_email]]
 #name = "email"			# Cloudflare Email Sending; used first if configured
