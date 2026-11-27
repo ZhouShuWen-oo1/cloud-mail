@@ -129,8 +129,10 @@ function compareVersion(a, b) {
 
 const upgradeService = {
 	async currentVersion(c) {
+		// APP_VERSION 打包在 Worker 里，部署成功后会自动变成新版本，
+		// 因此它比 KV 里记录的「已应用版本」更可信，取两者中较新的一个。
 		const applied = await c.env.kv.get(KV_APPLIED);
-		if (applied) {
+		if (applied && compareVersion(applied, APP_VERSION) > 0) {
 			return applied;
 		}
 		return APP_VERSION;
@@ -414,11 +416,21 @@ const upgradeService = {
 			return job;
 		}
 
+		// 读不到 check run 时（新版 fine-grained token 已不再提供 Checks 权限），
+		// 退化为「线上运行版本」判定，避免一直停在构建中。
+		if (job.checksDenied) {
+			return this.verifyByVersion(c, job);
+		}
+
 		const resp = await github(
 			`/repos/${cfg.owner}/${cfg.repo}/commits/${job.headSha}/check-runs?per_page=50`,
 			{ token }
 		);
 		if (!resp.ok || !resp.data || !Array.isArray(resp.data.check_runs)) {
+			if (resp.status === 401 || resp.status === 403) {
+				job.checksDenied = true;
+				return this.verifyByVersion(c, job);
+			}
 			return job;
 		}
 
@@ -428,6 +440,12 @@ const upgradeService = {
 		);
 
 		if (!run) {
+			// 万一 check run 还没登记但代码其实已经上线，这里也能及时判定成功
+			const current = await this.currentVersion(c);
+			if (job.tag && compareVersion(current, job.tag) >= 0) {
+				return this.markSuccess(c, job, 'version');
+			}
+
 			// 构建任务还没登记，超过 10 分钟仍没有就给出明确提示，避免一直转圈
 			const waited = job.dispatchedAt ? Date.now() - new Date(job.dispatchedAt).getTime() : 0;
 			if (waited > 10 * 60 * 1000) {
@@ -452,12 +470,7 @@ const upgradeService = {
 		}
 
 		if (run.conclusion === 'success') {
-			job.status = 'success';
-			job.step = 'done';
-			job.finishedAt = run.completed_at || new Date().toISOString();
-			if (job.tag) {
-				await c.env.kv.put(KV_APPLIED, job.tag);
-			}
+			return this.markSuccess(c, job, 'check');
 		} else if (run.conclusion === 'skipped' || run.conclusion === 'neutral') {
 			job.status = 'failed';
 			job.step = 'build';
@@ -470,6 +483,47 @@ const upgradeService = {
 			job.finishedAt = run.completed_at || new Date().toISOString();
 		}
 
+		await this.setJob(c, job);
+		return job;
+	},
+
+	/** 标记升级成功，并记下已应用版本 */
+	async markSuccess(c, job, via) {
+		job.status = 'success';
+		job.step = 'done';
+		job.verifiedBy = via || 'check';
+		job.finishedAt = job.finishedAt || new Date().toISOString();
+		if (job.tag) {
+			await c.env.kv.put(KV_APPLIED, job.tag);
+		}
+		await this.setJob(c, job);
+		return job;
+	},
+
+	/**
+	 * 版本兜底：部署成功后 Worker 会以新版本运行（APP_VERSION 编译在包里），
+	 * 用这一点确认升级结果，不依赖 Checks 权限。
+	 */
+	async verifyByVersion(c, job) {
+		const current = await this.currentVersion(c);
+
+		if (job.tag && compareVersion(current, job.tag) >= 0) {
+			return this.markSuccess(c, job, 'version');
+		}
+
+		const waited = job.dispatchedAt ? Date.now() - new Date(job.dispatchedAt).getTime() : 0;
+		if (waited > 12 * 60 * 1000) {
+			job.status = 'failed';
+			job.step = 'build';
+			job.error = `无法自动确认构建结果（当前运行版本仍是 ${current}）。请到 Cloudflare 部署页查看；若已部署成功，刷新本页即可看到新版本。`;
+			job.finishedAt = new Date().toISOString();
+			await this.setJob(c, job);
+			return job;
+		}
+
+		job.status = 'building';
+		job.step = 'build';
+		job.note = '当前 Token 没有读取构建状态的权限，正在等待新版本上线后自动确认…';
 		await this.setJob(c, job);
 		return job;
 	},

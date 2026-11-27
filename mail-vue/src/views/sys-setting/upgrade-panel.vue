@@ -83,7 +83,7 @@
           <el-step :title="txt.step3"/>
         </el-steps>
 
-        <div class="job-tip" v-if="job.status === 'building'">{{ txt.buildingTip }}</div>
+        <div class="job-tip" v-if="job.status === 'building'">{{ job.note || txt.buildingTip }}</div>
         <div class="job-tip success" v-if="job.status === 'success'">{{ txt.successTip }}</div>
         <div class="job-tip error" v-if="job.status === 'failed'">{{ job.error }}</div>
       </div>
